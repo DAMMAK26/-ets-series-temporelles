@@ -1,0 +1,313 @@
+FICHE TECHNIQUE DU PROJET
+=========================
+Papier : Hyndman, Koehler, Snyder & Grose (2002), "A state space framework for automatic
+forecasting using exponential smoothing methods", IJF 18, 439-454.
+
+But de la fiche : distinguer ce qui existe déjà dans les librairies et ce que nous avons
+écrit à la main pour reproduire FIDÈLEMENT le papier, puis décrire les outils de l'analyse
+des limites (notebook 04). À mettre à jour à chaque étape.
+
+Dernière mise à jour : 22/11/2026 (tous les calculs sont faits, résultats dans results/)
+
+
+1. ARBORESCENCE
+---------------
+code/
+  ets/
+    __init__.py        point d'entrée : from ets import ...
+    -- reproduction du papier (écrit à la main, sections 3 et 5) --
+    spec.py            les 24 modèles ETS(E,T,S), paramètres, admissibilité (fin sect. 3)
+    recursions.py      tableaux 1 et 2 : filtrage, prévisions h pas, simulation (sect. 2-3)
+    _core.py           noyau compilé numba des récursions et des critères (même résultat
+                       que la version Python, vérifié par le test 5)
+    initialization.py  initialisation heuristique de X0 (sect. 4.1)
+    estimation.py      critères MLE/MSE/MAPE/AMSE/Sigma, contraintes, L*, AIC, BIC,
+                       stratégies heuristic / two_stage / full (sect. 4 et 5)
+    auto.py            algorithme automatique : tous les modèles -> min AIC (sect. 4.2)
+    metrics.py         MAPE (M), sMAPE (M3), MSE, couverture des intervalles
+    -- expériences du papier --
+    m3data.py          chargement de M3 (Monash, .tsf) -> objets Series
+    benchmarks.py      Naive2 et test de saisonnalité ACF à 90 % de M3
+    experiments.py     run_m3 (M3 avec sauvegarde et reprise), garde-fous mémoire
+    tables.py          tableaux 9 à 15 à partir des résultats ; bornage des prévisions à 0
+    paper_tables.py    valeurs publiées du papier, transcrites (M3_TABLES, TABLE16, TABLE17)
+    montecarlo.py      Monte Carlo de la section 7 (tableaux 16 et 17)
+    -- analyse des limites (notebook 04, voir section 9) --
+    datasets.py        données de santé (hospital, COVID, EEG, séries R) et NYC taxi (TP2)
+    baselines.py       méthodes concurrentes de l'ETS, interface commune
+    limits.py          toutes les expériences du notebook 04 (parties, tailles, cache)
+  scripts/             calculs longs, à lancer depuis un terminal (section 10)
+    run_m3.py          M3 complet (3003 séries)
+    run_mc.py          Monte Carlo (AMSE ou MLE, 5000 séries ; --sensitivity : n = 50/100/200)
+    run_limits.py      notebook 04 : --part <partie>|all, --size light|full, --status
+  tests/
+    test_ets.py        6 vérifications (voir section 4) : python tests/test_ets.py
+  fiche_technique.txt  ce fichier
+notebooks/
+  01_modeles_ETS_donnees_synthetiques.ipynb   démonstration sur données simulées
+  02_reproduction_M3.ipynb                    section 6 du papier (tableaux 9 à 15)
+  03_monte_carlo_selection.ipynb              section 7 du papier (tableau 16)
+  04_limites_et_comparaisons.ipynb            limites (4 familles + positivité) et
+                                              comparaison avec les méthodes du cours
+data/
+  m3/                  M3 (Monash)
+  health/              hospital/, covid_deaths/ (Monash), eeg/ (NeuroKit2), r_datasets/ (R)
+results/               résultats en cache (.pkl) : NE PAS SUPPRIMER (section 10)
+
+Dépendances : numpy, scipy (optimisation, tests statistiques), pandas, matplotlib, numba
+(noyau compilé), joblib (parallélisme optionnel), psutil (garde-fou mémoire) ; statsmodels
+pour les tests de comparaison et les méthodes concurrentes (Theta, AR, ARIMA, Kalman,
+tests de résidus) ; scikit-learn pour le MLP. Testé avec Python 3.12.3, numpy 2.1.3,
+scipy 1.14.1, pandas 2.2.3, statsmodels 0.15.0, numba 0.61.0, scikit-learn 1.9.1.
+
+
+2. CE QUI EXISTE DÉJÀ DANS LES LIBRAIRIES
+-----------------------------------------
+a) statsmodels (Python) -- statsmodels.tsa.exponential_smoothing.ets.ETSModel
+   [vérifié sur la version installée 0.15.0]
+   - Cadre de Hyndman et al. (2008), le livre qui prolonge le papier de 2002.
+   - Erreur add/mul, tendance None/add/mul (+ damped_trend), saison None/add/mul.
+   - Vraisemblance, AIC/BIC, simulation, intervalles de prévision.
+   - Pas de sélection automatique sur les 24 modèles (il faut boucler soi-même).
+   - Estimation par maximum de vraisemblance uniquement (pas d'AMSE/MAPE/MSE/Sigma).
+   - DIFFÉRENCES AVEC LE PAPIER (constatées par nos tests) :
+       * tendance amortie : mu_t = l_{t-1} + phi b_{t-1} (premier pas amorti) ;
+         le papier : mu_t = l_{t-1} + b_{t-1}, F_{t+h} = l_t + (1+phi+...+phi^{h-1}) b_t ;
+       * saison multiplicative : statsmodels utilise le niveau déjà mis à jour l_t
+         dans la mise à jour saisonnière ; le tableau 2 du papier utilise l_{t-1}
+         (ou l_{t-1}+b_{t-1}, l_{t-1}b_{t-1}). Vérifié à la main sur le premier pas
+         pour ETS(A,N,M) et ETS(M,N,M) ;
+       * paramétrisation de la pente : beta_statsmodels = alpha * beta_papier ;
+       * pas les bornes du papier (0.1-0.9) par défaut ;
+       * initialisation heuristique différente de la section 4.1.
+   - statsmodels.tsa.holtwinters.ExponentialSmoothing : méthodes de lissage (tableau 1)
+     sans modèle stochastique : pas la bonne référence pour la vraisemblance.
+
+b) R : forecast::ets() (Hyndman) -- l'implémentation "officielle" descendante du papier.
+   Sélection automatique AIC/AICc/BIC. Par défaut la tendance multiplicative est exclue
+   (allow.multiplicative.trend = FALSE). [d'après la documentation, non testé ici]
+
+c) Python : statsforecast.AutoETS (Nixtla), sktime AutoETS. Implémentations rapides du
+   cadre moderne. [non installés, non testés]
+
+=> Aucune de ces librairies ne reproduit exactement le papier de 2002 (conventions,
+   critères d'estimation, bornes, initialisation, comptage de p dans l'AIC).
+   D'où l'implémentation à la main, avec statsmodels comme référence de contrôle.
+
+
+3. CE QUE NOUS AVONS ÉCRIT À LA MAIN (fidèle au papier)
+-------------------------------------------------------
+- Les 24 modèles avec les équations EXACTES du tableau 2 (recursions.update_state).
+  Une seule mise à jour écrite avec e_t = y_t - mu_t, valable pour les deux types
+  d'erreur (argument du papier p. 443) ; eps_t = e_t / k_t avec k_t = 1 ou mu_t.
+- Prévisions à h pas du tableau 1, y compris la convention d'amortissement du papier.
+- Simulation à partir du modèle génératif (données synthétiques, tableau 17).
+- Critère L* de l'équation (9) : n log(sum e_t^2/k_t^2) + 2 sum log|k_t|.
+- Les 5 critères d'estimation de la section 5 : mle, mse, mape, amse, sigma.
+- Contraintes du papier : 0.1 <= alpha, beta, gamma <= 0.9 ; beta <= phi <= 1 ;
+  indices saisonniers initiaux de somme 0 (A) ou m (M).
+- Initialisation heuristique de la section 4.1 (moyenne mobile 2 x m, indices moyens
+  sur 3 ans, MCO sur 10 points, b0 = 1 + b/a pour la tendance M).
+- Les 3 stratégies d'initialisation comparées en fin de section 5 :
+  'heuristic', 'two_stage', 'full'.
+- AIC = L* + 2p avec p = nombre de paramètres de theta (convention du papier :
+  les états initiaux ne sont PAS comptés) ; option count_states_in_aic=True pour
+  l'autre convention. BIC disponible.
+- Admissibilité (fin de la section 3) : séries non strictement positives -> pas
+  d'erreur multiplicative ni de composante multiplicative ; m = 1 -> pas de saison.
+- Intervalles de prévision par simulation de 5000 trajectoires (section 4.2) :
+  bootstrap paramétrique gaussien ou rééchantillonnage des résidus eps_t.
+
+
+4. VÉRIFICATIONS EFFECTUÉES (tests/test_ets.py, 6 tests, tous OK)
+--------------------------------------------------------
+1) Tableau 2 (espace d'état) == tableau 1 (forme de lissage P/Q/R/T, codée
+   indépendamment) pour les 12 cellules : écart < 1e-10.
+2) Erreurs A et M : mêmes prévisions à un pas à paramètres et états identiques
+   (pour les 12 cellules).
+3) Comparaison avec statsmodels ETSModel (paramètres et états fixés) : identique à
+   1e-8 près pour les 12 modèles non amortis et sans saison multiplicative. Les écarts
+   restants s'expliquent par les différences de convention listées en 2a.
+4) L'estimation retrouve approximativement alpha et beta sur un ETS(A,A,N) simulé
+   (n = 400).
+5) Le noyau numba (_core.py) redonne exactement la référence Python (24 modèles,
+   5 critères).
+6) Naive2 (benchmark M3) : désaisonnalisation multiplicative et test ACF à 90 %.
+
+
+5. CHOIX D'IMPLÉMENTATION NON PRÉCISÉS PAR LE PAPIER (à mentionner dans le rapport)
+-----------------------------------------------------------------------------------
+- Optimiseur : scipy L-BFGS-B (gradient numérique) ; le papier ne précise pas.
+  Garde-fou : si l'optimum est pire que le point de départ, on garde le départ.
+- phi est reparamétré : phi = beta + u (1 - beta), u dans [0, 1].
+- Les états initiaux sont optimisés après mise à l'échelle (écart-type de la série)
+  pour la stabilité du gradient numérique.
+- Dernier indice saisonnier déduit de la contrainte de normalisation (m-1 libres).
+- m impair : moyenne mobile simple d'ordre m au lieu de 2 x m.
+- Séries de moins de 10 points : régression initiale sur les points disponibles.
+- Hors domaine (mu_t <= 0 en erreur M, l_t ou b_t <= 0 en tendance M, s <= 0 en
+  saison M, valeurs non finies) : le critère vaut 1e12.
+- Two-stage : l'étape 2 minimise le même critère que l'étape 1 (le papier minimise
+  l'AMSE, ce qui correspond à method='amse').
+- sigma^2 estimé par la moyenne des eps_t^2 (sert au bootstrap paramétrique).
+
+
+6. TEMPS DE CALCUL ET MÉMOIRE (mesurés, 1 processus, Ryzen 3 5300U)
+-------------------------------------------------------------------
+- Le noyau numba (_core.py) a remplacé le Python pur. Les anciens temps (2 min 20 par
+  série mensuelle en 'full') sont obsolètes. Monte Carlo : environ 0,09 s par série
+  (n = 100, 8 modèles non saisonniers). Comparaison du notebook 04 : environ 0,22 s par
+  série pour l'ETS avec 1000 trajectoires.
+- Machine limitée (environ 10 Go utilisables, deux plantages pendant les calculs) :
+  n_jobs = 1 partout par défaut. parallel_map(n_jobs) (experiments.py) fait une simple
+  boucle pour n_jobs = 1 et utilise joblib sinon. wait_for_memory() met le calcul en
+  pause tant que la mémoire libre est sous MIN_FREE_GB = 1,5 Go (psutil).
+- Tous les calculs sauvegardent au fil de l'eau et reprennent où ils se sont arrêtés.
+- Remarques d'origine toujours valables :
+  * avec la tendance amortie et phi proche de 1, l'AIC peut retenir D au lieu de A, ce
+    que confirme le tableau 16 ;
+  * avec un critère AMSE/MSE/MAPE, les modèles A et M d'une même cellule obtiennent les
+    mêmes paramètres : seul l'AIC (via le terme 2 sum log|k_t|) les distingue.
+
+
+7. MONTE CARLO, SECTION 7 (notebook 03 ; calcul complet le 21-22/11/2026)
+------------------------------------------------------------------------
+- Correctif : les processus joblib (Windows, « spawn ») n'héritaient pas du sys.path du
+  notebook (erreur « A task has failed to un-serialize »). ensure_worker_path()
+  (experiments.py) ajoute code/ à PYTHONPATH avant chaque run parallèle.
+- run_mc enregistre, pour chaque série, le modèle choisi par AIC, BIC, AICc et
+  « AIC + états » (pénalité qui compte aussi l0, b0), plus les candidats admissibles.
+- Résultats (5000 séries par modèle, n = 100, admissibility="paper") :
+  % de modèle correct moyen : papier 63,3 ; AMSE + AIC 57,3 ; MLE + AIC 62,7 ;
+  MLE + AIC avec états 63,0 (écart absolu moyen au papier : 6,9 / 4,1 / 2,9).
+  => le papier a très probablement estimé par MLE et compté les états initiaux dans la
+  pénalité en section 7, ce que le texte ne dit pas.
+- Sensibilité à n (1000 séries par modèle, n = 50/100/200) : n n'explique pas l'écart sur
+  ETS(M,M,N) (25 à 28 % quel que soit n, contre 45,9 %). M,A,N s'effondre à n = 200
+  (31,6 %), car 38 % de ses séries deviennent <= 0.
+- Incohérences du papier : beta = 0,03 (tableau 17) est hors des bornes [0,1 ; 0,9] de
+  l'estimation ; ETS(A,M,N) produit des valeurs <= 0 dans environ 84 % des séries.
+- Fichiers : results/mc_n100_s5000_{amse,mle}_full_paper.pkl,
+  results/mc_n{50,100,200}_s1000_amse_full_paper.pkl, results/mc_n100_s100_*.pkl (léger).
+
+
+8. REPRODUCTION M3, SECTION 6 (notebook 02)
+-------------------------------------------
+- 3003 séries, AMSE + init full + AIC, intervalles PPI (bootstrap gaussien) et NPPI
+  (résidus), 5000 trajectoires. Fichier : results/m3_amse_full.pkl. Toutes les
+  prévisions des 24 modèles sont enregistrées : les analyses « sans calcul » du notebook
+  04 (oracle, combinaison, BIC, β <= α…) les relisent.
+- Écarts de sMAPE au papier : annuelles +0,08, trimestrielles +0,36, mensuelles +0,25,
+  autres +0,01. Le contrôle Naive2 est juste à ±0,1.
+- CORRECTION (tables.py, CLIP_NONNEG = True) : prévisions bornées à 0. Une seule série,
+  N2752 (ETS(M,A,M), prévision négative, sMAPE 21 960 %), faisait passer le sMAPE
+  mensuel de 14,7 à 29,9. Son estimation était restée bloquée au point de départ
+  alpha = beta = gamma = 0,5 (31 ajustements sur 58 821 dans ce cas).
+- Tableaux 10 et 11 indicatifs seulement : le découpage saisonnier de M3 (862 séries) n'est
+  pas publié. Notre test ACF à 90 % en donne 1330.
+
+
+9. ANALYSE DES LIMITES (notebook 04) : CE QUI VIENT DES LIBRAIRIES / CE QUI EST ÉCRIT
+------------------------------------------------------------------------------------
+a) datasets.py (écrit à la main ; données téléchargées une fois dans data/health/)
+   - read_tsf() : lecteur du format Monash .tsf.
+   - load_hospital() : 767 séries mensuelles (expsmooth, Monash Zenodo 4656014), h = 12.
+     Petits comptages ; aucune série avec zéro dans l'apprentissage.
+   - load_covid() : décès COVID cumulés (Johns Hopkins, Monash Zenodo 4656009), m = 7,
+     h = 30 ; on garde les 177 séries avec au moins 10 décès. Zéros au début des séries.
+   - load_eeg() : un signal EEG (NeuroKit2, format Bonn) découpé en 15 fenêtres de 272
+     points, h = 16, m = 1. Valeurs négatives.
+   - load_r_series() : ldeaths, USAccDeaths, AirPassengers (exportés par Rscript), h = 12.
+   - load_nyc_taxi_daily() : nyc_taxi.csv du TP2 (lu dans ../projet approfondissement 2/,
+     ne pas déplacer ce dossier), agrégé au jour (215 jours, m = 7), h = 28 ; une variable
+     exogène « jour atypique » (fêtes, marathon, blizzard des 26-27/01/2015, NYC_EVENTS).
+   - describe() : tableau récapitulatif (zéros, négatifs, admissibilité des modèles M).
+
+b) baselines.py : forecast(method, y, m, h, level=0.95) -> {"mean", "lo", "hi", "info"}
+   Méthode      Source                                               Lien avec le cours
+   naive/snaive écrit à la main                                      références
+   naive2       benchmarks.naive2_forecast (écrit, règle de M3)      référence M3
+   theta        statsmodels ThetaModel                               gagnante de M3
+   ets          notre auto_ets (AMSE, full, AIC)                     le papier
+   ar           statsmodels ar_select_order (OLS) puis un SARIMAX    cours 3 (AR)
+   arima        « léger » : d par KPSS, (p, q) dans {0,1,2}^2 par    cours 3 (Box-Jenkins)
+                AIC, statsmodels SARIMAX (au lieu d'un auto-ARIMA
+                complet, trop coûteux pour la machine)
+   regression   statsmodels OLS, tendance + indicatrices de saison   cours 3-4
+   kalman       statsmodels UnobservedComponents (niveau local ou    cours 3 (Kalman)
+                tendance locale, choix par AIC)
+   ssa          écrit à la main (numpy SVD, prévision récurrente     cours 4 (SSA)
+                LRF, 90 % de la variance, rang <= 10)
+   mlp          scikit-learn MLPRegressor sur fenêtres de retards    ML (pas de torch :
+                (32 neurones)                                        trop lourd)
+   Sauf ets, snaive et regression : désaisonnalisation classique (classe Deseason) si le
+   test de M3 détecte une saison, puis resaisonnalisation de la prévision et des bornes.
+   CHEAP = méthodes à moins de 0,1 s par série ; COSTLY = 0,2 à 2 s.
+
+c) limits.py (écrit à la main ; tests statistiques de scipy / statsmodels)
+   - Exécuteur : run_cached(name, tasks, func, n_jobs=1, chunk=20) sauvegarde dans
+     results/limits/<partie>.pkl et reprend après interruption ; load_part, as_frame,
+     status(), build_tasks(part, size), run_part(part, size). SIZES donne les tailles
+     light / full de chaque partie. stratified() tire des échantillons emboîtés : le full
+     réutilise le light.
+   - Métriques : mase_scale (MASE saisonnier), interval_score (MSIS du M4), evaluate ;
+     rank_test (Friedman, scipy, + différence critique de Nemenyi), paired_test
+     (Wilcoxon apparié, scipy).
+   - Parties (tâches) :
+     residuals   Jarque-Bera (scipy), Ljung-Box et ARCH (statsmodels) sur les résidus M3
+     synthetic   innovations Student / AR(1) / saut de variance ; données hors classe
+                 (OUT_OF_CLASS : AR(2) cyclique, ARMA(1,1), régimes de Markov) ; stress test
+                 (STRESS : valeur aberrante, saut de niveau, rupture de pente)
+     compare     ETS contre COMPARE_METHODS sur M3 (50 séries par catégorie) et la santé
+     nyc         ETS / naïf saisonnier / Theta / SARIMA / ARIMAX (statsmodels SARIMAX, exog)
+     positivity  POS_STRATEGIES : exclude, paper, translate_1/sd/10sd, normalize_0.1/0.01,
+                 log (fit_with_strategy)
+     truncated   ε gaussien tronqué à ε > -1 (scipy truncnorm) pour la génération et pour
+                 les trajectoires des intervalles ; un échec d'estimation est enregistré
+                 (fit_failed) au lieu d'arrêter le calcul
+     holdout     sélection par validation sur les h derniers points contre l'AIC
+     bounds      bornes [0,001 ; 0,999] au lieu de [0,1 ; 0,9] dans le Monte Carlo (gestionnaire
+                 de contexte param_bounds, qui modifie estimation.PARAM_BOUNDS)
+     multistart  6 départs aléatoires (fit_ets(start_params=...))
+     bootstrap   bootstrap paramétrique avec réestimation (B = 40, 50 trajectoires par θ_b)
+   - Analyses sans calcul (relisent results/m3_amse_full.pkl) : akaike_analysis,
+     combination_analysis, n_effect, trend_divergence, beta_alpha_reselection,
+     m3_metric_table (sMAPE contre MASE), coverage_by_model.
+   - compare_table(..., agg="mean" | "median") : le notebook affiche les deux, car
+     quelques prévisions AR / ARIMA explosives (MASE de l'ordre de 10^7 sur des annuelles
+     courtes) faussent les moyennes.
+
+d) Ajouts au code ETS pour ces expériences (le comportement par défaut ne change pas)
+   - fit_ets(..., start_params=None) : point de départ imposé (multistart).
+   - estimation.PARAM_BOUNDS = (0.1, 0.9) : variable de module (relâchée par bounds).
+   - simulate_paths(..., innovations=None) : tableau (n_paths, H) d'innovations imposées,
+     prioritaire sur sigma et les résidus (ε tronqué).
+
+
+10. LANCER LES CALCULS (tout est déjà calculé le 22/11/2026 : ces commandes relisent le cache)
+--------------------------------------------------------------------------------------------
+Depuis code/, dans un PowerShell HORS de VS Code (VS Code fermé) :
+    python scripts/run_m3.py                                 M3 complet
+    python scripts/run_mc.py [--method mle]                  Monte Carlo, 5000 séries
+    python scripts/run_mc.py --sensitivity --n-series 1000   n = 50/100/200 (~20 min)
+    python scripts/run_limits.py --part all --size full      notebook 04 (~1 h 30)
+    python scripts/run_limits.py --status                    état du cache du notebook 04
+    python tests/test_ets.py                                 6 tests
+Les notebooks ne font que relire results/. Le notebook 04 est réglé sur SIZE = "full",
+et RUN[partie] = False par défaut. Supprimer un .pkl revient à refaire le calcul.
+
+
+11. CORRECTIONS DU 21-22/11/2026
+--------------------------------
+- _core.py : le critère divisait par y_t même hors critère MAPE, ce qui donnait une
+  ZeroDivisionError sur les séries avec des zéros (COVID, EEG). Le terme MAPE n'est
+  maintenant calculé que pour method = MAPE (et vaut BAD si y_t = 0).
+- tables.py : bornage des prévisions à 0 (section 8).
+- baselines._ar : ar_select_order (OLS) puis un seul ajustement SARIMAX, au lieu de
+  SARIMAX pour chaque ordre (7 à 14 s par série auparavant).
+- limits.task_nyc : l'indicatrice « blizzard » n'apparaissait pas dans l'apprentissage
+  et était éliminée ; elle est remplacée par une seule variable « jour atypique », dont
+  l'effet est appris sur les fêtes et le marathon.
+- limits.task_truncated : un échec d'estimation (sigma grand) est enregistré au lieu
+  d'interrompre la partie.
+- limits.compare_table : option agg="median".

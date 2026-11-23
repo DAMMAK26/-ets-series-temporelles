@@ -1,0 +1,9 @@
+Structure du projet:
+1. faire un dossier code qui contient les fichiers python de l'implentation des 24 modèles  : Done 
+2. faire des fichiers ipynb qui contiennet les implementations des modèles,ça servira pour la présentation et l'explication des modèles : première implementation du modèle et test sur des données synthétiques : Done
+3. faire un ficher text dans /code pour ecrire dedans qu'est ce que on a trouvé comme deja implementé dans les librairie dans le sujet et qu'est ce qu'on a ecrit a la main pour avoir un reproduction fidèle du sujet : une sorte de fiche technique pour le projet : Done et reste améliorer 
+4. en prallèle avec l'implemnattion on va faire deux fichier docx dans le dossier princiapel qui conteinnent comment on va passer le rapport final : Done et reste améliorer
+
+consignes pour claude:
+1. pour les docx du deroulemennt il y a un a moi que je vais changé que moi meme et un pour toi ou tu part de mon docx et ton dox deja fait tu continue a changer dans ton docx et propose des changament et améliorations: lire ce que j'ai fait et complete/ fait l'autre docx avec tes idées et tes propositions , le point de depart est tujours mon docx
+2. 

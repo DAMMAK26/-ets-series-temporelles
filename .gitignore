@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.venv/
+venv/
+.env
+
+# LaTeX (fichiers intermédiaires)
+rapport/*.aux
+rapport/*.log
+rapport/*.out
+rapport/*.toc
+rapport/*.synctex.gz
+rapport/*.fdb_latexmk
+rapport/*.fls
+rapport/*.bbl
+rapport/*.blg
+
+# Système / Office
+.DS_Store
+Thumbs.db
+~$*

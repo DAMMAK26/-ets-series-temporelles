@@ -1,0 +1,371 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[a4paper,margin=2cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+% booktabs, caption et babel-french ne sont pas installés : équivalents minimaux
+\newcommand{\toprule}{\hline\noalign{\vskip1pt}}
+\newcommand{\midrule}{\hline\noalign{\vskip1pt}}
+\newcommand{\bottomrule}{\hline}
+\renewcommand{\figurename}{Figure}
+\renewcommand{\tablename}{Tableau}
+\renewcommand{\abstractname}{Résumé}
+\setlength{\tabcolsep}{3.6pt}
+\setlist{itemsep=1pt,topsep=2pt}
+\setlength{\parskip}{3pt}
+\graphicspath{{figures/}}
+\newcommand{\ets}[1]{ETS(#1)}
+
+\title{\vspace{-1.2cm}Prévision automatique par lissage exponentiel en espace d'état :\\
+reproduction de Hyndman, Koehler, Snyder \& Grose (2002) et analyse de ses limites}
+\author{Iyed Dammak et [binôme]\\[2pt]
+\small Master MVA -- Machine Learning for Time Series (L. Oudre) -- mini-projet}
+\date{Décembre 2026}
+
+\begin{document}
+\maketitle
+\vspace{-0.6cm}
+
+\begin{abstract}
+\noindent
+Hyndman et al.\ (2002) proposent de voir les 24 méthodes de lissage exponentiel comme des modèles d'espace d'état à une seule source d'erreur, ce qui donne une vraisemblance, un critère de sélection (AIC) et des intervalles de prévision par simulation. Nous avons réimplémenté l'algorithme à la main et reproduit les deux expériences du papier. Sur les 3003 séries de M3, nos sMAPE sont à moins de 0,4 point des valeurs publiées. Sur le Monte Carlo de la section~7, nous ne retrouvons le tableau~16 (63,0~\% de modèle correct contre 63,3~\%) qu'en estimant par maximum de vraisemblance avec une pénalité qui compte les états initiaux, et non avec le critère AMSE annoncé. Nous testons ensuite les limites de la méthode selon quatre axes (hypothèses statistiques, classe de modèles, procédure, évaluation), plus l'hypothèse de positivité, et la comparons aux méthodes du cours (AR, ARIMA, ARIMAX, Kalman, SSA, régression, MLP) sur M3, des données de santé (hospitalisations, COVID-19, EEG) et le jeu NYC taxi du TP2.
+\end{abstract}
+
+\section{Introduction}
+
+Le lissage exponentiel (Brown, Holt, Winters) est l'une des méthodes de prévision les plus utilisées, mais il a longtemps été une collection de recettes sans modèle statistique : pas de vraisemblance, donc pas de sélection de modèle ni d'intervalles de prévision fondés. Le papier étudié comble ce manque. Chaque méthode devient un modèle d'espace d'état \emph{à innovations}, et l'algorithme suivant est appliqué à chaque série : estimer les 24 modèles, garder celui de plus petit AIC, puis prévoir et simuler. Les auteurs l'évaluent sur la compétition M3 (section~6) et par simulation (section~7).
+
+Nos contributions :
+\begin{enumerate}
+\item une \textbf{implémentation indépendante} des 24 modèles, des cinq critères d'estimation et de l'algorithme automatique, vérifiée contre \texttt{statsmodels} ;
+\item la \textbf{reproduction} des tableaux 9 à 16, et l'identification du protocole non écrit de la section~7 ;
+\item une \textbf{analyse des limites} en quatre familles, avec une section sur la positivité, des remèdes testés et une comparaison aux méthodes du cours sur des données hors M3.
+\end{enumerate}
+
+\section{La méthode en bref}
+
+Un modèle ETS(E,T,S) est défini par son type d'erreur E (additive A ou multiplicative M), de tendance T (aucune N, additive A, amortie D, multiplicative M) et de saison S (N, A, M). Avec l'état $x_t=(\ell_t,b_t,s_t,\dots,s_{t-m+1})$, tous s'écrivent
+\[
+y_t = w(x_{t-1}) + r(x_{t-1})\,\varepsilon_t,\qquad x_t = f(x_{t-1}) + g(x_{t-1})\,\varepsilon_t,\qquad \varepsilon_t \overset{iid}{\sim}\mathcal N(0,\sigma^2),
+\]
+avec une seule source d'erreur. Par exemple, \ets{M,A,N} donne $y_t=(\ell_{t-1}+b_{t-1})(1+\varepsilon_t)$, $\ell_t=(\ell_{t-1}+b_{t-1})(1+\alpha\varepsilon_t)$ et $b_t=b_{t-1}+\beta(\ell_{t-1}+b_{t-1})\varepsilon_t$. Les prévisions ponctuelles sont celles des méthodes classiques. Le modèle apporte en plus la vraisemblance concentrée
+\[
+L^*=n\log\Big(\sum_t e_t^2/k_t^2\Big)+2\sum_t\log|k_t|,\qquad \text{AIC}=L^*+2p,
+\]
+avec $k_t=1$ (erreur A) ou $k_t=\mu_t$ (erreur M), et $p$ le nombre de paramètres de lissage.
+
+L'algorithme du papier fixe les choix suivants :
+\begin{itemize}
+\item estimation par \textbf{AMSE}, la moyenne des erreurs quadratiques de prévision à 1, \dots, $h$ pas ;
+\item initialisation \textbf{full}, où les états initiaux sont optimisés avec les paramètres ;
+\item contraintes $\alpha,\beta,\gamma\in[0{,}1;\,0{,}9]$ et $\beta\le\phi\le1$ ;
+\item exclusion des composantes multiplicatives si la série n'est pas strictement positive ;
+\item sélection par AIC ;
+\item intervalles à 95~\% par simulation de 5000 trajectoires.
+\end{itemize}
+
+\paragraph{Implémentation.} Aucune bibliothèque ne reproduit le papier. Par exemple, \texttt{statsmodels} n'estime que par vraisemblance, amortit la tendance dès le premier pas et met à jour la saison avec $\ell_t$ au lieu de $\ell_{t-1}$. Nous avons donc tout réécrit en Python, avec un noyau compilé par \texttt{numba}. Six tests vérifient l'équivalence des formes d'espace d'état et de lissage (écart $<10^{-10}$), l'accord avec \texttt{statsmodels} à $10^{-8}$ près là où les conventions coïncident, et l'identité entre le noyau compilé et la version de référence. Le code et les quatre notebooks commentés accompagnent ce rapport.
+
+\section{Reproduction des résultats du papier}
+
+\subsection{Compétition M3 (section 6, tableaux 9 à 15)}
+
+Les 3003 séries (645 annuelles, 756 trimestrielles, 1428 mensuelles, 174 « autres ») viennent du Monash Forecasting Repository, avec les horizons de M3. La méthode \emph{Naive2}, qui ne dépend pas de notre code ETS, sert de contrôle. Nous la retrouvons à $\pm0{,}1$ point en moyenne, et à $\pm0{,}8$ au pire sur un horizon mensuel. La règle exacte de désaisonnalisation de M3 n'est pas publiée, d'où une incertitude d'environ 0,2 point sur la référence elle-même.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lcccccc}
+\toprule
+& Papier & Nous & Écart & Écart Naive2 & Theta (M3) & Oracle \\
+\midrule
+Annuelles (h = 1--6) & 18,53 & 18,61 & +0,08 & 0,00 & 16,90 & 12,14\\
+Trimestrielles (1--8) & 9,94 & 10,30 & +0,36 & +0,08 & 8,96 & 6,66\\
+Mensuelles (1--18) & 14,45 & 14,70 & +0,25 & $-0{,}11$ & 13,83 & 11,36\\
+Autres (1--8) & 4,51 & 4,52 & +0,01 & 0,00 & 4,41 & 3,66\\
+Toutes, tableau 9 (1--4) & 11,04 & 11,09 & +0,05 & $-0{,}09$ & 10,44 & --\\
+\bottomrule
+\end{tabular}
+\caption{sMAPE moyen (\%) sur M3, moyenne des horizons. « Oracle » : le meilleur des modèles ajustés \emph{a posteriori}. Theta : vainqueur de M3, valeurs publiées.}
+\label{tab:m3}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{nb02_c24_0.png}
+\vspace{-0.5cm}
+\caption{sMAPE par horizon : papier (bleu), nous (orange), Naive2 publié (gris).}
+\label{fig:horizon}
+\end{figure}
+
+La reproduction est réussie (tableau~\ref{tab:m3}, figure~\ref{fig:horizon}). Sur les horizons courts, les écarts sont dans l'incertitude de Naive2. Ils grandissent avec l'horizon (+0,9 sur 1--18 pour l'ensemble des séries), à cause de quelques tendances qui divergent (section~\ref{sec:proc}). \textbf{Une correction a été nécessaire.} Notre premier calcul donnait 29,9 sur les mensuelles au lieu de 14,45. Une seule série, N2752, était en cause : son estimation par \ets{M,A,M} est restée bloquée au point de départ ($\alpha=\beta=\gamma=0{,}5$), et sa prévision passe sous 0. Le dénominateur $y+F$ du sMAPE devient alors presque nul (sMAPE de 21\,960~\%). Comme les séries M3 sont positives, nous bornons les prévisions à 0.
+
+\subsection{Simulations de Monte Carlo (section 7, tableau 16)}
+
+Pour chacun des 8 modèles non saisonniers du tableau~17, on simule 5000 séries et on compte la part où l'AIC retrouve le vrai modèle. Le papier ne donne ni la longueur $n$ des séries (nous prenons $n=100$), ni le critère d'estimation de cette section.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lcccccccc|c}
+\toprule
+& A,N,N & A,A,N & A,M,N & A,D,N & M,N,N & M,A,N & M,M,N & M,D,N & moy. (écart abs.)\\
+\midrule
+Papier & 78,6 & 77,6 & 73,1 & 43,7 & 87,6 & 76,5 & 45,9 & 23,5 & 63,3\\
+AMSE + AIC & 70,0 & 80,0 & 74,3 & 43,1 & 80,3 & 64,8 & 25,6 & 20,1 & 57,3 (6,9)\\
+MLE + AIC & 71,5 & 80,4 & 73,9 & 42,3 & 80,0 & 73,8 & 48,8 & 30,7 & 62,7 (4,1)\\
+MLE + AIC avec états & 80,8 & 79,3 & 73,9 & 38,5 & 89,1 & 68,9 & 48,1 & 25,2 & \textbf{63,0 (2,9)}\\
+\bottomrule
+\end{tabular}
+\caption{\% de modèle correct (5000 séries par modèle ; erreur standard Monte Carlo $\approx0{,}6$ point).}
+\label{tab:mc}
+\end{table}
+
+Avec l'AMSE, le tableau~16 n'est reproduit qu'en partie (tableau~\ref{tab:mc}). \ets{M,M,N} est retrouvé dans 25,6~\% des cas contre 45,9~\%, soit plus de 30 erreurs standard d'écart. L'explication tient à une incohérence : l'AIC est évalué aux paramètres AMSE, qui ne maximisent pas la vraisemblance. Avec une \textbf{estimation par maximum de vraisemblance}, \ets{M,M,N} remonte à 48,8~\% et la moyenne à 62,7~\%. Si l'on compte en plus les états initiaux dans la pénalité, comme le fait le livre ultérieur des mêmes auteurs (2008), la moyenne atteint 63,0~\% contre 63,3~\% publiés. C'est la reconstruction la plus fidèle du protocole, qui n'est pas écrit. Le type d'erreur (A/M) est bien retrouvé (88 à 100~\%). La tendance est le point faible : une tendance amortie est prise pour une tendance additive dans 47~\% des cas.
+
+Deux incohérences internes au papier ressortent aussi :
+\begin{itemize}
+\item le tableau~17 simule $\beta=0{,}03$, en dehors des bornes $[0{,}1;\,0{,}9]$ imposées à l'estimation ;
+\item \ets{A,M,N} ($\ell_0=0{,}1$) produit une valeur $\le0$ dans 84~\% des séries, ce qui est incompatible avec une tendance multiplicative.
+\end{itemize}
+Une étude de sensibilité ($n=50,100,200$, avec 1000 séries par modèle) montre que $n$ n'explique pas l'écart sur \ets{M,M,N} (25 à 28~\% quel que soit $n$).
+
+\section{Limites de la méthode}
+
+Nous regroupons les limites en quatre familles, et la positivité à part. Les expériences sur données simulées utilisent 100 séries par cellule (300 à 500 pour les variantes Monte Carlo). Les comparaisons utilisent un échantillon stratifié de 200 séries M3 (50 par catégorie) et 178 séries de santé :
+\begin{itemize}
+\item \emph{hospital} : comptages mensuels de patients ;
+\item \emph{COVID} : décès cumulés quotidiens, avec des zéros au début ;
+\item \emph{EEG} : 15 fenêtres d'un signal oscillant, à valeurs négatives ;
+\item des séries classiques de R.
+\end{itemize}
+Comme le sMAPE n'est pas défini avec des zéros ou des valeurs négatives, la mesure principale est le MASE (Hyndman \& Koehler, 2006). Quelques prévisions AR et ARIMA explosent sur des séries annuelles très courtes (MASE de l'ordre de $10^7$). Nous rapportons donc des \textbf{médianes} et un test de Wilcoxon apparié.
+
+\subsection{Famille 1 : les hypothèses statistiques}
+
+Le modèle suppose des $\varepsilon_t$ iid gaussiens de variance constante. Sur 600 séries M3, 49~\% rejettent au moins une hypothèse au seuil de 5~\% :
+\begin{itemize}
+\item la non-normalité (test de Jarque-Bera) domine : 63~\% des séries « autres » et 43~\% des mensuelles ;
+\item l'autocorrélation (Ljung-Box) touche 12 à 17~\% des séries ;
+\item l'hétéroscédasticité (test ARCH) touche 3 à 15~\% des séries.
+\end{itemize}
+Ces violations \emph{n'expliquent pas} la sous-couverture des intervalles. Les séries qui les violent sont même mieux couvertes (85,7~\% contre 82,5~\%), et les annuelles, les plus mal couvertes, sont celles où les tests, avec $n\approx20$, n'ont presque aucune puissance.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lccc|ccc}
+\toprule
+& \multicolumn{3}{c|}{\% modèle correct} & \multicolumn{3}{c}{couverture à 95 \%}\\
+Innovations & A,N,N & A,A,N & M,A,N & A,N,N & A,A,N & M,A,N\\
+\midrule
+gaussiennes (référence) & 66 & 78 & 64 & 92,8 & 90,4 & 85,8\\
+Student à 3 ddl & 54 & 76 & 66 & 88,0 & 94,4 & 88,5\\
+AR(1), $\rho=0{,}6$ & 31 & 48 & 25 & 90,9 & 90,6 & 83,4\\
+variance triplée à mi-série & 49 & 52 & 3 & 78,0 & 83,1 & 77,8\\
+\bottomrule
+\end{tabular}
+\caption{Hypothèses violées sur données simulées ($n=100$, $h=8$, 100 séries par case).}
+\label{tab:hyp}
+\end{table}
+
+Le tableau~\ref{tab:hyp} isole l'effet de chaque violation :
+\begin{itemize}
+\item les \textbf{queues épaisses} n'abîment que le modèle sans tendance (le MSIS, l'interval score, double pour \ets{A,N,N}) ;
+\item l'\textbf{autocorrélation} des innovations est la violation la plus grave pour la \emph{sélection}. Une dérive lente ressemble à une tendance : le taux de modèle correct est divisé par deux, et l'ETS ne bat plus la marche aléatoire ;
+\item une \textbf{rupture de variance} est la violation la plus grave pour les \emph{intervalles} : la couverture perd 7 à 15 points, et l'erreur multiplicative n'est presque plus reconnue (3~\%).
+\end{itemize}
+
+\subsection{Famille 2 : la classe de modèles ETS face aux méthodes du cours}
+
+Les ETS linéaires sont des ARIMA particuliers : \ets{A,N,N}$\,\equiv\,$ARIMA(0,1,1) avec $\theta=\alpha-1$, ce que nous vérifions numériquement, et \ets{A,A,N}$\,\equiv\,$ARIMA(0,2,2). La réciproque est fausse : la classe ETS ne contient que des modèles non stationnaires de niveau et de tendance. Un AR(2) pseudo-cyclique (cours~3) ou un ARMA stationnaire n'y ont pas d'équivalent.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lcccccc|c}
+\toprule
+Scénario & ETS & AR & ARIMA & Theta & Kalman & Naïf & couv. ETS\\
+\midrule
+AR(2) pseudo-cyclique & 2,72 & 1,15 & \textbf{1,13} & 2,05 & 4,31 & 2,43 & 84~\%\\
+ARMA(1,1) stationnaire & 1,78 & 1,65 & \textbf{1,62} & 1,65 & 1,64 & 1,64 & 92~\%\\
+deux régimes de Markov & 1,02 & 1,20 & 1,22 & 1,02 & \textbf{1,00} & 1,16 & 92~\%\\
+valeur aberrante finale & \textbf{3,17} & 4,43 & 4,07 & 3,72 & 3,33 & 6,84 & 61~\%\\
+saut de niveau & 1,12 & 1,35 & 1,42 & 1,22 & \textbf{1,11} & 1,30 & 99~\%\\
+rupture de pente & \textbf{1,64} & 1,68 & 1,80 & 3,03 & 2,09 & 3,08 & 91~\%\\
+\bottomrule
+\end{tabular}
+\caption{Données hors classe ETS et stress test : MASE médian (100 séries par scénario).}
+\label{tab:stress}
+\end{table}
+
+Hors de sa classe, l'ETS perd nettement (tableau~\ref{tab:stress}). Sur l'AR(2), il fait même moins bien que le naïf, car il ne sait pas prolonger une oscillation. En revanche, il est \textbf{robuste aux chocs} : il donne la meilleure prévision après une valeur aberrante ou une rupture de pente, là où Theta, qui suppose une dérive constante, s'effondre. Sa couverture tombe toutefois à 61~\% avec une valeur aberrante finale.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lccccccccc}
+\toprule
+& Naive2 & Theta & \textbf{ETS} & AR & ARIMA & Régr. & Kalman & SSA & MLP\\
+\midrule
+M3 annuelles & 1,92 & \textbf{1,85} & 1,88 & 2,53 & 2,57 & 2,39 & 1,99 & 2,90 & 3,91\\
+M3 trimestr. & 0,97 & 0,81 & \textbf{0,71} & 0,88 & 0,94 & 1,50 & 0,89 & 1,85 & 0,97\\
+M3 mensuelles & 0,79 & \textbf{0,64} & 0,68 & 0,69 & 0,71 & 0,78 & 0,70 & 0,86 & 1,15\\
+M3 autres & 2,66 & 1,90 & 1,52 & 2,06 & 1,76 & 3,09 & \textbf{1,42} & 2,51 & 2,15\\
+hospital & 0,86 & \textbf{0,70} & 0,71 & 0,75 & 0,80 & 0,77 & \textbf{0,70} & 0,86 & 1,03\\
+COVID (zéros) & 3,71 & 2,34 & \textbf{1,07} & 1,33 & 1,68 & 10,20 & 1,24 & 4,30 & 2,19\\
+EEG (oscillant) & 2,68 & 2,68 & 2,93 & 2,35 & \textbf{2,14} & 3,45 & 6,47 & 2,77 & 2,66\\
+\bottomrule
+\end{tabular}
+\caption{ETS contre les méthodes du cours : MASE médian (50 séries par catégorie M3, 50 hospital, 50 COVID, 15 EEG).}
+\label{tab:compare}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{nb04_c20_0.png}
+\vspace{-0.5cm}
+\caption{Rang moyen des méthodes (test de Friedman ; CD : différence critique de Nemenyi à 5~\%). Orange : ETS.}
+\label{fig:ranks}
+\end{figure}
+
+Dans son domaine, l'ETS est au niveau des meilleures méthodes (tableau~\ref{tab:compare}, figure~\ref{fig:ranks}) :
+\begin{itemize}
+\item \textbf{Sur M3}, il forme le groupe de tête avec Theta et Kalman. Le test de Wilcoxon apparié ne le sépare ni de Theta ($p=0{,}57$) ni de Kalman ($p=0{,}56$). Il bat significativement ($p\le0{,}005$) AR, ARIMA, la régression, la SSA et le MLP.
+\item \textbf{Sur les données de santé}, il est significativement meilleur que toutes les autres méthodes (59 à 84~\% des séries gagnées). C'est vrai en particulier sur le COVID, alors même que les modèles multiplicatifs y sont exclus.
+\item \textbf{Sur l'EEG}, signal stationnaire et oscillant, AR et ARIMA gagnent, ce qui confirme le stress test sur des données réelles.
+\item Le MLP local et la SSA sont les plus faibles : une série de 20 à 120 points ne suffit pas à les ajuster.
+\item Les paramètres bornés de l'ETS le protègent des prévisions explosives de l'AR et de l'ARIMA.
+\item L'ETS coûte 0,22~s par série, contre 1,4~s pour notre ARIMA allégé.
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.92\textwidth]{nb04_c22_0.png}
+\vspace{-0.4cm}
+\caption{NYC taxi (TP2) agrégé au jour : l'ARIMAX utilise une variable « jour atypique » (fêtes, marathon, blizzard des 26--27/01/2015).}
+\label{fig:nyc}
+\end{figure}
+
+\paragraph{Variables exogènes (NYC taxi, TP2).} L'ETS n'accepte ni régresseur ni plusieurs saisonnalités. Au pas de 30 minutes, les saisonnalités journalière ($m=48$) et hebdomadaire ($m=336$) sont hors de portée. Nous agrégeons donc au jour ($m=7$). La période de test contient un blizzard annoncé à l'avance. L'ARIMAX, qui reçoit une indicatrice « jour atypique » apprise sur les fêtes, obtient un MASE de 1,79 contre 2,61 pour l'ETS, et divise par deux l'erreur des jours atypiques (figure~\ref{fig:nyc}). L'ETS fait même moins bien que le naïf saisonnier (2,04). Sur ce type de données, \textbf{l'information exogène compte plus que le choix du modèle}.
+
+\subsection{L'hypothèse de positivité}
+
+En erreur multiplicative, $y_t=\mu_t(1+\varepsilon_t)$ est négatif dès que $\varepsilon_t<-1$, ce qui arrive avec une probabilité non nulle pour des $\varepsilon_t$ gaussiens. Le modèle n'est donc cohérent que pour des données strictement positives, et le papier exclut les composantes M en présence de zéros. Nous avons comparé huit stratégies pour contourner l'exclusion :
+\begin{itemize}
+\item l'exclusion stricte, et la lecture littérale de la règle du papier ;
+\item la translation $y+c$, avec $c=1$, $c=\hat\sigma_y$ et $c=10\hat\sigma_y$ ;
+\item la normalisation dans $[\epsilon,1]$ ;
+\item le passage au logarithme.
+\end{itemize}
+La comparaison porte sur 60 séries par jeu, dont des séries simulées par le vrai \ets{A,M,N} du tableau~17, qui contiennent des valeurs négatives.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lcc|cc|c}
+\toprule
+& \multicolumn{2}{c|}{vrai \ets{A,M,N} (valeurs $\le0$)} & \multicolumn{2}{c|}{COVID (zéros)} & \\
+Stratégie & MASE méd. & couverture & MASE méd. & couverture & modèle M (COVID)\\
+\midrule
+exclusion (règle stricte) & 4,44 & 36,7 & 1,07 & 77,9 & 0~\%\\
+règle littérale du papier & 0,44 & 70,2 & 1,07 & 77,9 & 0~\%\\
+translation $c=1$ & \textbf{0,34} & 81,2 & 1,11 & 96,8 & 45~\%\\
+translation $c=10\hat\sigma_y$ & 6,73 & 29,8 & 1,07 & 81,8 & 73~\%\\
+normalisation $[0{,}01;1]$ & 0,42 & 80,4 & 1,51 & 94,9 & 53~\%\\
+logarithme & 0,45 & 96,6 & 1,54 & 98,4 & --\\
+\bottomrule
+\end{tabular}
+\caption{Contourner l'hypothèse de positivité (60 séries par jeu ; couverture des intervalles à 95~\%, en \%).}
+\label{tab:pos}
+\end{table}
+
+Le tableau~\ref{tab:pos} conduit à trois conclusions :
+\begin{enumerate}
+\item \textbf{Contourner l'exclusion a un vrai gain quand le vrai modèle est multiplicatif.} Sur \ets{A,M,N}, le MASE médian passe de 4,44 à 0,34 avec $c=1$.
+\item \textbf{La translation n'est pas neutre.} Sur $y+c$, la variance relative devient $\sigma^2\mu^2/(\mu+c)^2$ et dépend de $c$. Avec $c$ grand, la série translatée est presque constante en relatif, et l'on perd tout (6,73). Le modèle retenu change entre $c=1$ et $c=10\hat\sigma_y$ pour 53~\% des séries COVID et 78~\% des séries simulées. $c$ est donc un hyperparamètre, pas un détail.
+\item Sur le COVID, aucune stratégie ne bat l'exclusion en prévision ponctuelle. La translation améliore en revanche nettement la couverture (de 78~\% à 97~\%), au prix de 10~\% de trajectoires simulées hors domaine.
+\end{enumerate}
+Nous avons enfin testé des innovations gaussiennes \emph{tronquées} à $\varepsilon_t>-1$, qui garantissent $y_t>0$. Elles suppriment les bornes négatives pour \ets{M,N,N}, mais pas pour \ets{M,A,N} : il reste 57~\% de bornes basses $\le0$, car c'est la \emph{tendance additive} qui fait passer le niveau sous 0. Une solution propre demande un autre modèle, comme l'ETS en logarithme ou les modèles pour données positives d'Akram, Hyndman \& Ord (2009).
+
+\subsection{Famille 3 : la procédure d'estimation et de sélection}
+\label{sec:proc}
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lcccccc|c}
+\toprule
+& AIC (papier) & AIC, $\beta\le\alpha$ & BIC & combinaison Akaike & moyenne simple & oracle & \% $\Delta$AIC$<2$\\
+\midrule
+Annuelles & 18,61 & \textbf{18,08} & 18,51 & 18,30 & 17,99 & 12,14 & 67\\
+Trimestrielles & 10,30 & 10,14 & 10,49 & 10,16 & \textbf{10,09} & 6,66 & 84\\
+Mensuelles & 14,70 & \textbf{14,50} & 14,67 & 14,65 & 15,82 & 11,36 & 71\\
+Autres & 4,52 & 4,51 & 4,64 & \textbf{4,49} & 4,72 & 3,66 & 83\\
+\bottomrule
+\end{tabular}
+\caption{Variantes de la procédure sur les 3003 séries M3 (sMAPE), sans réestimation : toutes les prévisions des modèles sont enregistrées.}
+\label{tab:proc}
+\end{table}
+
+\begin{itemize}
+\item \textbf{La sélection par AIC est presque un « pile ou face ».} Pour 67 à 84~\% des séries, un concurrent est à moins de 2 points d'AIC, et le poids d'Akaike médian du modèle retenu n'est que de 0,32 à 0,50. L'écart à l'oracle est grand (6,5 points sur les annuelles), et il est plus grand sur les séries courtes : 6,3 points pour $n\le20$ contre 1,6 à 2,4 au-delà de 60. L'AIC est un critère asymptotique.
+\item \textbf{Ce qu'on ne peut pas récupérer.}
+  \begin{itemize}
+  \item Combiner les modèles par leurs poids d'Akaike ne récupère que 3~\% de l'écart à l'oracle (tableau~\ref{tab:proc}).
+  \item Choisir le modèle sur les $h$ dernières observations (holdout) fait \emph{moins bien} que l'AIC (sMAPE 11,01 contre 10,77 sur 200 séries).
+  \item Relancer l'optimisation depuis 6 points de départ ne trouve un meilleur optimum que pour 3 à 10~\% des séries, avec un effet négligeable.
+  \end{itemize}
+  L'écart à l'oracle mesure donc surtout de la chance sur la période de test.
+\item \textbf{Ce qui aide.}
+  \begin{itemize}
+  \item La contrainte $\beta\le\alpha$, imposée par les versions ultérieures de la méthode, empêche la pente de réagir plus vite que le niveau. Elle concerne 13 à 19~\% des modèles à tendance et améliore les quatre catégories, sans recalcul. Les tendances multiplicatives restent les plus risquées : 8~\% d'entre elles explosent sur l'horizon.
+  \item Dans le Monte Carlo, relâcher les bornes à $[0{,}001;\,0{,}999]$ fait passer \ets{M,M,N} de 23,6 à 40,0~\% de modèle correct (papier : 45,9) et \ets{M,D,N} de 20,6 à 34,4~\%. En revanche, \ets{M,A,N} perd 7 points, car il est davantage confondu avec ses voisins. Les bornes du papier expliquent ainsi environ les trois quarts de l'écart sur \ets{M,M,N}, et l'incohérence AMSE/AIC le reste.
+  \end{itemize}
+\end{itemize}
+
+\subsection{Famille 4 : l'évaluation}
+
+\textbf{Le sMAPE} de M3, $200|y-F|/(y+F)$, n'est pas symétrique : sous-prévoir est plus pénalisé que sur-prévoir. Il dépasse 200~\% si $F<0$ (cas de N2752), et il n'est pas défini avec des zéros ou des valeurs négatives. Sur M3, passer au MASE \emph{ne change pas} les classements : l'ETS bat Naive2 sur les mensuelles et les « autres », mais pas sur les annuelles (MASE 3,46 contre 3,17). Le défaut du sMAPE tient donc surtout à son domaine de définition.
+
+\textbf{Les intervalles de prévision sont trop étroits.} Leur couverture à 95~\% vaut 71~\% sur les annuelles, 81~\% sur les trimestrielles et 91~\% sur les mensuelles. Le papier observait déjà 71 à 85~\% sur les données M. La sous-couverture se concentre sur les annuelles à tendance : 61~\% (M), 63~\% (D) et 72~\% (A), contre 88~\% sans tendance. Nous avons vu que les hypothèses sur $\varepsilon_t$ ne l'expliquent pas. La cause principale est que les trajectoires sont simulées avec $\hat\theta$ \emph{fixé}, ce qui ignore l'incertitude d'estimation. Un bootstrap paramétrique avec réestimation (40 réplications) corrige l'essentiel :
+\begin{itemize}
+\item couverture de 82,8 à 92,2~\% sur les trimestrielles, et de 70,8 à 77,5~\% sur les annuelles ;
+\item MSIS amélioré (36,0 $\to$ 29,9 et 11,0 $\to$ 9,4).
+\end{itemize}
+Les intervalles sont donc plus larges mais meilleurs. Sur les annuelles, il manque encore l'incertitude sur le \emph{choix} du modèle, qui est grande (famille~3).
+
+\section{Conclusion}
+
+Nous avons reproduit les deux expériences du papier : à moins de 0,4 point de sMAPE sur M3, et à 63,0~\% contre 63,3~\% sur le Monte Carlo, à condition d'estimer par vraisemblance, ce que le texte ne dit pas. L'analyse des limites donne une image nuancée :
+
+\begin{center}\small
+\begin{tabular}{p{2.6cm}p{6.6cm}p{6.6cm}}
+\toprule
+Famille & Limite principale & Remède testé\\
+\midrule
+Hypothèses & autocorrélation $\Rightarrow$ mauvaise sélection ; rupture de variance $\Rightarrow$ intervalles faux & aucun dans la classe ETS\\
+Classe & pas de dynamique stationnaire ni d'exogène (AR(2), EEG, NYC) & ARIMA / ARIMAX\\
+Positivité & exclusion coûteuse si le vrai modèle est M & translation ou log, avec $c$ réglé par validation\\
+Procédure & sélection instable ; bornes trop étroites ; AMSE incohérent avec l'AIC & $\beta\le\alpha$, MLE, bornes relâchées\\
+Évaluation & intervalles trop étroits sur séries courtes à tendance & bootstrap avec réestimation\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Dans son domaine, c'est-à-dire des séries positives dominées par un niveau, une tendance et une saison, l'algorithme reste une référence robuste et rapide. Il est à égalité avec Theta et le modèle structurel sur M3, et il est le meilleur sur nos données de santé. Ses faiblesses tiennent moins à la forme des innovations qu'à la sélection et à l'incertitude ignorée dans les intervalles. Ses pistes naturelles d'extension sont des innovations non gaussiennes, des modèles pour comptages, TBATS pour les saisonnalités multiples, ou des modèles globaux appris sur l'ensemble des séries.
+
+\small
+\section*{Références}
+\begin{itemize}[leftmargin=*,label={}]
+\item Akram, M., Hyndman, R.J. \& Ord, J.K. (2009). Exponential smoothing and non-negative data. \emph{Australian \& New Zealand Journal of Statistics}, 51(4).
+\item Assimakopoulos, V. \& Nikolopoulos, K. (2000). The theta model: a decomposition approach to forecasting. \emph{IJF}, 16(4).
+\item Burnham, K.P. \& Anderson, D.R. (2002). \emph{Model Selection and Multimodel Inference}. Springer.
+\item Demšar, J. (2006). Statistical comparisons of classifiers over multiple data sets. \emph{JMLR}, 7.
+\item Godahewa, R. et al.\ (2021). Monash time series forecasting archive. \emph{NeurIPS Datasets and Benchmarks}.
+\item Hyndman, R.J., Koehler, A.B., Snyder, R.D. \& Grose, S. (2002). A state space framework for automatic forecasting using exponential smoothing methods. \emph{IJF}, 18(3), 439--454.
+\item Hyndman, R.J. \& Koehler, A.B. (2006). Another look at measures of forecast accuracy. \emph{IJF}, 22(4).
+\item Hyndman, R.J., Koehler, A.B., Ord, J.K. \& Snyder, R.D. (2008). \emph{Forecasting with Exponential Smoothing: the State Space Approach}. Springer.
+\item Makridakis, S. \& Hibon, M. (2000). The M3-competition: results, conclusions and implications. \emph{IJF}, 16(4).
+\end{itemize}
+
+\paragraph{Code.} Paquet \texttt{ets/} (implémentation, expériences, méthodes concurrentes) et quatre notebooks commentés : 01 (modèles sur données simulées), 02 (M3), 03 (Monte Carlo), 04 (limites et comparaisons). Tous les résultats sont en cache et relus par les notebooks.
+
+\end{document}
