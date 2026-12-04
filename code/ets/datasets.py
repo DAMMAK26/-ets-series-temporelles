@@ -114,6 +114,46 @@ def load_nyc_taxi_daily(h=28):
     return s, daily, X
 
 
+def load_nyc_taxi_30min():
+    """Série au pas de 30 min (48 pas par jour), jusqu'au 31/01/2015 inclus : (valeurs, index)."""
+    path = os.path.join(UE_DIR, "nyc_taxi.csv")
+    d = pd.read_csv(path, parse_dates=["timestamp"]).set_index("timestamp")["value"]
+    d = d[d.index < "2015-02-01"]
+    return d.to_numpy(float), d.index
+
+
+# --------------------------------------------------------------------- Monash (notebook 05)
+# Jeux téléchargés depuis Zenodo vers paths.MONASH_DIR (disque E:). (nom, record Zenodo,
+# période saisonnière utilisée par l'ETS, horizon). Hebdomadaire : ETS NON saisonnier
+# (m = 52 dépasse la limite pratique de l'ETS, comme dans forecast::ets, limitée à m <= 24).
+MONASH = {
+    "tourism_monthly": (4656096, 12, 24),
+    "tourism_quarterly": (4656093, 4, 8),
+    "nn5_weekly": (4656125, 1, 8),
+    "traffic_weekly": (4656135, 1, 8),
+}
+# Période de l'échelle du MASE (Godahewa et al. 2021 : naïf saisonnier à la fréquence du jeu).
+MONASH_MASE_M = {"tourism_monthly": 12, "tourism_quarterly": 4, "nn5_weekly": 52, "traffic_weekly": 52}
+
+
+def load_monash(name, download=True):
+    """Liste de Series d'un jeu Monash (apprentissage = tout sauf les h derniers points)."""
+    import io
+    import urllib.request
+    import zipfile
+    from .paths import MONASH_DIR
+    rec, m, h = MONASH[name]
+    path = os.path.join(MONASH_DIR, f"{name}_dataset.tsf")
+    if not os.path.exists(path):
+        if not download:
+            raise FileNotFoundError(path)
+        os.makedirs(MONASH_DIR, exist_ok=True)
+        url = f"https://zenodo.org/api/records/{rec}/files/{name}_dataset.zip/content"
+        with urllib.request.urlopen(url, timeout=120) as r:
+            zipfile.ZipFile(io.BytesIO(r.read())).extractall(MONASH_DIR)
+    return [_split(f"{name}:{sid}", name, y, m, h) for sid, y in read_tsf(path)]
+
+
 def load_health_all(sample=None, seed=0):
     """Tous les jeux de santé + R, avec éventuellement `sample` séries tirées par jeu."""
     rng = np.random.default_rng(seed)

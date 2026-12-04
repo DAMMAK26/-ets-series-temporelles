@@ -93,6 +93,13 @@ def _sarimax_best(y, orders, d, h, level):
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 r = SARIMAX(y, order=(p, d, q), trend=trend).fit(disp=False, maxiter=60)
+            # garde-fou : une optimisation dégénérée (log-vraisemblance ~ 0, AIC = 2k) peut gagner
+            # l'AIC avec des prévisions explosives (vu sur 4 séries Monash) -> candidat rejeté
+            rng_y = float(np.ptp(y)) or 1.0
+            f_chk = np.asarray(r.forecast(h))
+            if (not np.all(np.isfinite(f_chk)) or np.max(np.abs(f_chk - y[-1])) > 20 * rng_y
+                    or abs(r.llf) < 1e-8):
+                continue
             if np.isfinite(r.aic) and r.aic < best_aic:
                 best, best_aic = (r, (p, d, q)), r.aic
         except Exception:

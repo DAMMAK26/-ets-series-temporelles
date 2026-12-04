@@ -175,6 +175,107 @@ def test_naive2_and_seasonality_test():
     np.testing.assert_allclose(f, flat[-1])          # pas de saison -> marche aléatoire
 
 
+
+
+# =============================================================================
+# Notebooks 05 à 07 : réponses impulsionnelles, en ligne, détection, transformations
+# =============================================================================
+def test_irf_closed_forms_and_arima_equivalence():
+    """psi de A,N,N = alpha ; A,A,N = ARIMA(0,2,2) ; A,N,N = ARIMA(0,1,1) (convention du papier)."""
+    from ets import parse_spec
+    from ets.irf import arima_psi, psi_weights
+    a = 0.3
+    assert np.allclose(psi_weights(parse_spec("A,N,N"), ETSParams(a), 6), [1] + [a] * 5)
+    assert np.allclose(psi_weights(parse_spec("A,N,N"), ETSParams(a), 6), arima_psi([], [a - 1], 1, 6))
+    a, b = 0.4, 0.2
+    bs = a * b                                    # le papier met à jour la pente par alpha * beta * e
+    psi = psi_weights(parse_spec("A,A,N"), ETSParams(a, b), 8)
+    assert np.allclose(psi, arima_psi([], [a + bs - 2, 1 - a], 2, 8))
+
+
+def test_girf_equals_closed_form_for_linear_models():
+    from ets import parse_spec
+    from ets.irf import girf, psi_weights
+    for name, p, st in (("A,A,N", ETSParams(0.4, 0.2), ETSState(10.0, 1.0)),
+                        ("A,N,A", ETSParams(0.3, gamma=0.2), ETSState(10.0, 0.0, np.zeros(4)))):
+        sp = parse_spec(name, 4)
+        g = girf(sp, p, st, 10, 2.0, 1.0, n_paths=50)
+        assert np.allclose(g["mean"], 2.0 * psi_weights(sp, p, 10), atol=1e-9)
+
+
+def test_frequency_response_is_fourier_transform_of_weights():
+    from ets import parse_spec
+    from ets.irf import frequency_response, smoothing_weights
+    sp, p = parse_spec("A,A,N"), ETSParams(0.4, 0.3)
+    om = np.linspace(0, np.pi, 7)
+    k = smoothing_weights(sp, p, 3000)
+    ft = np.array([np.sum(k * np.exp(-1j * o * np.arange(3000))) for o in om])
+    assert np.allclose(frequency_response(sp, p, om), ft, atol=1e-8)
+
+
+def test_forecastability_region_simple_exponential_smoothing():
+    """A,N,N : D = 1 - alpha, prévisible si 0 < alpha < 2 (Hyndman, Akram & Archibald 2008)."""
+    from ets import parse_spec
+    from ets.irf import is_forecastable
+    sp = parse_spec("A,N,N")
+    assert is_forecastable(sp, ETSParams(1.9)) and not is_forecastable(sp, ETSParams(2.1))
+
+
+def test_online_filter_and_rml():
+    from ets import parse_spec
+    from ets.online import rml
+    sp = parse_spec("A,N,N")
+    y = simulate(sp, ETSParams(0.3), ETSState(100.0), 2000, sigma=1.0, rng=3)
+    r0 = rml(y[:80], sp, np.array([0.3]), ETSState(100.0), gain="none")
+    assert np.allclose(r0["mu"], ets_filter(sp, ETSParams(0.3), ETSState(100.0), y[:80]).mu)
+    r = rml(y, sp, np.array([0.7]), ETSState(100.0))
+    assert abs(r["theta"][-1, 0] - 0.3) < 0.05
+
+
+def test_hmm_weights_limits():
+    from ets.online import hmm_weights
+    rng = np.random.default_rng(0)
+    LL = rng.normal(size=(50, 3))
+    Wb, _ = hmm_weights(LL, "bayes")
+    Wf, _ = hmm_weights(LL, "fixed_share", a=0.0)
+    assert np.allclose(Wb, Wf)                       # Fixed-Share avec a = 0 : moyenne bayésienne
+    W1, _ = hmm_weights(LL[:, :1], "fixed_share", a=0.1)
+    assert np.allclose(W1, 1.0)                      # un seul expert : poids 1
+
+
+def test_cusum_detects_shift():
+    from ets.detection import cusum
+    rng = np.random.default_rng(1)
+    delays = []
+    for i in range(20):
+        z = np.r_[rng.normal(0, 1, 100), rng.normal(3, 1, 50)]
+        al = [a for a in cusum(z)["alarms"] if a >= 100]
+        delays.append(al[0] - 100)
+    assert np.mean(delays) < 10
+
+
+def test_transforms_are_invertible():
+    from ets.extensions import boxcox, inv_boxcox, inv_yeojohnson, yeojohnson
+    y = np.array([-3.0, -0.5, 0.0, 0.7, 5.0])
+    for lam in (-0.5, 0.0, 0.5, 1.0, 2.0):
+        assert np.allclose(inv_yeojohnson(yeojohnson(y, lam), lam), y)
+        assert np.allclose(inv_boxcox(boxcox(np.abs(y) + 1, lam), lam), np.abs(y) + 1)
+    assert np.allclose(boxcox(y + 4, 1.0), y + 3)     # lambda = 1 : simple translation
+
+
+def test_ets_cost_pelt_finds_dynamics_change():
+    from ets.detection import pelt
+    rng = np.random.default_rng(2)
+    l, y = 100.0, []
+    for t in range(240):
+        al, sg = (0.05, 1.0) if t < 120 else (0.6, 2.5)
+        e = rng.normal(0, sg)
+        y.append(l + e)
+        l += al * e
+    bk = pelt(np.array(y), "ets")
+    assert any(abs(b - 120) <= 12 for b in bk)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

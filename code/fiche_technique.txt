@@ -311,3 +311,42 @@ et RUN[partie] = False par défaut. Supprimer un .pkl revient à refaire le calc
 - limits.task_truncated : un échec d'estimation (sigma grand) est enregistré au lieu
   d'interrompre la partie.
 - limits.compare_table : option agg="median".
+
+
+12. EXTENSIONS, ESTIMATION EN LIGNE ET UTILISATIONS (notebooks 05, 06, 07 ; calcul complet le 04/12/2026)
+-------------------------------------------------------------------------------------------------------
+Nouveaux modules (code/ets/) :
+  paths.py       dossiers results/extensions|online|usage ; gros fichiers sur E:/ets_projet
+                 (variables ETS_DATA_DIR, ETS_BIG_RESULTS)
+  plotting.py    style commun des figures (rapport/figures/nb05_*, nb06_*, nb07_* : 36 figures)
+  irf.py         (F, g, w) des ETS linéaires ; psi_j, variance, matrice D, région admissible,
+                 poids de lissage, réponse en fréquence ; GIRF simulée ; bandes bootstrap
+  extensions.py  ETS + AR ; Box-Cox (Guerrero) / Yeo-Johnson ; AICc sans réajustement ;
+                 ETS bagué (STL + MBB) ; MSTL + ETS et ETSX (backfitting) pour NYC
+  bayes.py       ETS bayésien : innovations de Student, échelle sigma(|mu|/ybar)^tau,
+                 Metropolis adaptatif, R-hat / ESS, loi prédictive
+  features.py    15 caractéristiques + forêt aléatoire (FFORMS/FFORMA)
+  online.py      OnlineETS, RML (sensibilités dx/dtheta, Gauss-Newton), experts + poids HMM
+                 (bayes / Fixed-Share / DMA), Viterbi, politiques de réestimation
+  detection.py   CUSUM, BOCPD, PELT (ruptures) avec coût « ETS par morceaux », Med-Mad,
+                 STL + IQR, matrix profile, métriques (F1 avec tolérance, AP)
+  usage.py       décomposition, filtre avec trous, imputation ETS / AR (AST4), stock
+  research.py    registre des 17 parties de calcul (tâches, tailles light/full)
+  datasets.py    + load_monash (Zenodo -> E:), load_nyc_taxi_30min
+  paper_tables.py + MASE publiés de l'archive Monash (forecastingdata.org, consulté le 04/12/2026)
+
+Lancer (depuis code/, une partie à la fois, hors de VS Code) :
+    python scripts/run_research.py --part <partie|all> --size full
+    python scripts/run_research.py --status
+    python scripts/notebook_builders/build_nb05.py   (régénère le notebook, sans sorties)
+Calcul complet : environ 1 h 45, dont Monash 43 min et le bagging 17 min.
+
+Corrections du 04/12/2026 :
+- baselines._sarimax_best : rejette les ajustements dégénérés (log-vraisemblance nulle,
+  prévisions explosives). Vu sur 4 séries Monash. Les caches du nb04 ne sont pas recalculés.
+- limits.paired_test : renvoie p = 1 quand toutes les différences sont nulles.
+- extensions.transform_forecast : ETS additif sur l'échelle transformée, et prévision
+  ponctuelle = médiane retransformée (comme le nb04 et forecast::ets(lambda=)).
+- online.hmm_weights : Fixed-Share avec un seul expert.
+
+Rapport : rapport/rapport_complet.tex (16 pages ; rapport.tex reste inchangé).

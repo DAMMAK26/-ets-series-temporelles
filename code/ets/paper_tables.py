@@ -141,3 +141,21 @@ TABLE16 = pd.DataFrame({
     "ETS(M,N,N)": [87.6, 95.7, 91.6], "ETS(M,A,N)": [76.5, 98.7, 76.5],
     "ETS(M,M,N)": [45.9, 99.4, 45.9], "ETS(M,D,N)": [23.5, 98.0, 23.7],
 }, index=["modèle correct", "erreur correcte (A/M)", "tendance correcte"])
+
+
+# -----------------------------------------------------------------------------
+# Monash Time Series Forecasting Archive (Godahewa et al. 2021) : MASE MOYEN par jeu.
+# Source : tableau de résultats de https://forecastingdata.org/ (consulté le 04/12/2026 ;
+# mêmes valeurs que le tableau 6 de arXiv 2105.06643v1 là où celui-ci les donne).
+# Les méthodes d'apprentissage (CatBoost ... Transformer) sont des modèles GLOBAUX
+# (entraînés sur toutes les séries d'un jeu), contrairement à l'ETS (local).
+# -----------------------------------------------------------------------------
+MONASH_MASE = {
+    #                     SES    Theta  TBATS  ETS    ARIMA  PR     CatBoost FFNN  DeepAR N-BEATS WaveNet Transformer
+    "tourism_monthly":   (3.306, 1.649, 1.751, 1.526, 1.589, 1.678, 1.699, 1.582, 1.409, 1.574, 1.482, 1.571),
+    "tourism_quarterly": (3.210, 1.661, 1.835, 1.592, 1.782, 1.643, 1.793, 1.678, 1.597, 1.475, 1.714, 1.859),
+    "nn5_weekly":        (0.903, 0.885, 0.872, 0.911, 0.887, 0.854, 0.853, 0.850, 0.863, 0.808, 1.123, 1.141),
+    "traffic_weekly":    (1.116, 1.121, 1.148, 1.125, 1.191, 1.122, 1.116, 1.150, 1.182, 1.094, 1.233, 1.555),
+}
+MONASH_METHODS = ("SES", "Theta", "TBATS", "ETS", "ARIMA", "PR", "CatBoost", "FFNN", "DeepAR",
+                  "N-BEATS", "WaveNet", "Transformer")

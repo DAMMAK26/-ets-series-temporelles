@@ -39,24 +39,24 @@ M3_PKL = os.path.join(RESULTS, "m3_amse_full.pkl")
 # =============================================================================
 # Exécuteur commun (sauvegarde régulière, reprise, garde-fou mémoire)
 # =============================================================================
-def _path(name):
-    return os.path.join(LIMITS_DIR, f"{name}.pkl")
+def _path(name, base_dir=None):
+    return os.path.join(base_dir or LIMITS_DIR, f"{name}.pkl")
 
 
-def load_part(name):
-    p = _path(name)
+def load_part(name, base_dir=None):
+    p = _path(name, base_dir)
     if not os.path.exists(p):
         return {}
     with open(p, "rb") as fh:
         return pickle.load(fh)
 
 
-def _save(done, name):
-    os.makedirs(LIMITS_DIR, exist_ok=True)
-    tmp = _path(name) + ".tmp"
+def _save(done, name, base_dir=None):
+    os.makedirs(base_dir or LIMITS_DIR, exist_ok=True)
+    tmp = _path(name, base_dir) + ".tmp"
     with open(tmp, "wb") as fh:
         pickle.dump(done, fh)
-    os.replace(tmp, _path(name))
+    os.replace(tmp, _path(name, base_dir))
 
 
 def _safe(func, key, *args):
@@ -70,12 +70,14 @@ def _safe(func, key, *args):
     return out
 
 
-def run_cached(name, tasks, func, n_jobs=1, chunk=20, verbose=True):
+def run_cached(name, tasks, func, n_jobs=1, chunk=20, verbose=True, base_dir=None):
     """
     tasks : liste de (clé unique, tuple d'arguments de func). Les clés déjà calculées
     sont sautées. Renvoie le dictionnaire clé -> résultat (dict).
+    base_dir : dossier du cache (défaut : results/limits ; les notebooks 05-07 utilisent
+    results/extensions, results/online, results/usage).
     """
-    done = load_part(name)
+    done = load_part(name, base_dir)
     todo = [(k, a) for k, a in tasks if k not in done]
     if verbose:
         print(f"[{name}] {len(done)} faites, {len(todo)} à faire (n_jobs={n_jobs})", flush=True)
@@ -86,7 +88,7 @@ def run_cached(name, tasks, func, n_jobs=1, chunk=20, verbose=True):
             batch = todo[i:i + chunk]
             for r in run(_safe, [(func, k) + tuple(a) for k, a in batch]):
                 done[r["key"]] = r
-            _save(done, name)
+            _save(done, name, base_dir)
             if verbose:
                 k = i + len(batch)
                 el = time.perf_counter() - t0
@@ -167,6 +169,8 @@ def paired_test(a, b):
     d = pd.concat([pd.Series(a), pd.Series(b)], axis=1).dropna()
     if len(d) < 5:
         return np.nan
+    if np.allclose(d.iloc[:, 0].values, d.iloc[:, 1].values):
+        return 1.0                       # aucune différence : rien à tester
     return float(wilcoxon(d.iloc[:, 0], d.iloc[:, 1]).pvalue)
 
 
